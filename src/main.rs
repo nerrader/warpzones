@@ -10,6 +10,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use colored::Colorize;
 use directories::ProjectDirs;
+use thiserror::Error;
 
 /// A CLI tool to create "warpzones" around your command line filesystem.
 #[derive(Parser)]
@@ -41,113 +42,130 @@ enum Commands {
     /// Initializes your shell configuration to accept warp as a command.
     /// This is required to actually warp.
     Init {
-        #[arg(help = "Shell to configure. Supported: ps (powershell)")]
+        #[arg(help = "Shell to configure. Supported: ps, ps7")]
         shell: String,
     },
 }
 
-enum JsonLoadError {
-    Io(std::io::Error),
-    Json(serde_json::Error),
+#[derive(Debug, Error)]
+enum WarpError {
+    #[error("user error: {0}")]
+    User(String),
+
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
-impl From<std::io::Error> for JsonLoadError {
-    fn from(error: std::io::Error) -> Self {
-        JsonLoadError::Io(error)
-    }
-}
-
-impl From<serde_json::Error> for JsonLoadError {
-    fn from(error: serde_json::Error) -> Self {
-        JsonLoadError::Json(error)
+fn main() {
+    if let Err(error) = run_program() {
+        match error {
+            WarpError::User(message) => {
+                eprintln!("{}", format!("user error: {}", message).red());
+            }
+            WarpError::Internal(message) => {
+                eprintln!("{}", format!("internal error: {}", message).red());
+            }
+        }
     }
 }
 
 type Warpzones = HashMap<String, PathBuf>;
-fn main() {
+fn run_program() -> Result<(), WarpError> {
     let cli = Cli::parse();
 
     let data_dir = ProjectDirs::from("com", "nerrader", "warpzones")
-        .expect("could not determine project directories")
+        .ok_or_else(|| {
+            WarpError::Internal(String::from("could not determine project directories"))
+        })?
         .data_local_dir()
         .to_path_buf();
-    fs::create_dir_all(&data_dir).expect("could not create project directories");
+
+    fs::create_dir_all(&data_dir).map_err(|error| {
+        WarpError::Internal(format!("could not create project directories: {error}"))
+    })?;
+
     let warpzone_path = data_dir.join("warpzones.json");
     if cli.verbose {
-        println!("you enabled verbose logging!")
+        println!("you enabled verbose logging! which does nothing right now.")
     }
 
-    let result = load_warpzones(&warpzone_path);
-    let mut warpzones: Warpzones = match result {
-        Ok(warpzones) => warpzones,
-        Err(JsonLoadError::Io(error)) => {
-            eprintln!(
-                "{}",
-                "failed to read json file, defaulting to empty warpzones.".red()
-            );
-            eprintln!("{}", format!("detailed message: {}", error).red());
-            Warpzones::new()
-        }
-        Err(JsonLoadError::Json(error)) => {
-            eprintln!(
-                "{}",
-                "failed to parse json, data might be corrupted, defaulting to empty warpzones."
-                    .red()
-            );
-            eprintln!("{}", format!("detailed message: {}", error).red());
-            Warpzones::new()
-        }
-    };
+    let mut warpzones = load_warpzones(&warpzone_path)?;
 
     match cli.command {
-        Some(Commands::Add { name, path }) => add_warpzone(name, path, &mut warpzones),
-        Some(Commands::Delete { name }) => delete_warpzone(name, &mut warpzones),
-        Some(Commands::Update { name, path }) => {
-            update_warpzone(name, path, &mut warpzones);
-        }
-        Some(Commands::List { warpzone }) => list_warpzones(&warpzones, warpzone),
+        Some(Commands::Add { name, path }) => add_warpzone(name, path, &mut warpzones)?,
+        Some(Commands::Delete { name }) => delete_warpzone(name, &mut warpzones)?,
+        Some(Commands::Update { name, path }) => update_warpzone(name, path, &mut warpzones)?,
+        Some(Commands::List { warpzone }) => list_warpzones(&warpzones, warpzone)?,
         Some(Commands::Clear) => {
             warpzones.clear();
             println!("{}", "cleared all warpzones!".green())
         }
-        Some(Commands::Init { shell }) => init_shell(shell),
+        Some(Commands::Init { shell }) => init_shell(shell)?,
         None => {}
     }
-    save_warpzones(&warpzone_path, &warpzones);
+    save_warpzones(&warpzone_path, &warpzones)?;
+    Ok(())
 }
 
-fn add_warpzone(name: String, path: PathBuf, warpzones: &mut Warpzones) {
+fn add_warpzone(name: String, path: PathBuf, warpzones: &mut Warpzones) -> Result<(), WarpError> {
     // Adds a warpzone by its name and path to the mutable warpzones hashmap.
-    let absolute_path =
-        path::absolute(&path).unwrap_or_else(|_| panic!("invalid path: {}", path.display()));
+    let absolute_path = path::absolute(&path).map_err(|error| {
+        WarpError::Internal(format!(
+            "could not get absolute path of {}: {}",
+            path.display(),
+            error
+        ))
+    })?;
+
+    match path.try_exists() {
+        Ok(true) => (),
+        Ok(false) => {
+            return Err(WarpError::User(format!(
+                "inputted path does not exist: {}",
+                path.display()
+            )));
+        }
+        Err(error) => {
+            return Err(WarpError::Internal(format!(
+                "error checking path: {}",
+                error
+            )));
+        }
+    }
 
     if warpzones.contains_key(&name) {
-        eprintln!(
-            "{} {}",
-            "user-error: there is already a warpzone named ".red(),
-            name.red()
-        );
-        return;
+        return Err(WarpError::User(format!(
+            "there is already a warpzone named {}",
+            name
+        )));
     }
     warpzones.insert(name.clone(), absolute_path.clone());
     println!(
         "{}",
         format!("added {} warpzone: {}", name, absolute_path.display()).green()
     );
+    Ok(())
 }
 
-fn update_warpzone(name: String, path: PathBuf, warpzones: &mut Warpzones) {
+fn update_warpzone(
+    name: String,
+    path: PathBuf,
+    warpzones: &mut Warpzones,
+) -> Result<(), WarpError> {
     // Updates a warpzone path by its name
-    let absolute_path =
-        path::absolute(&path).unwrap_or_else(|_| panic!("invalid path: {}", path.display()));
+    let absolute_path = path::absolute(&path).map_err(|error| {
+        WarpError::Internal(format!(
+            "could not get absolute path of {}: {}",
+            path.display(),
+            error
+        ))
+    })?;
 
     if !warpzones.contains_key(&name) {
-        eprintln!(
-            "{} {}",
-            "user-error: there is no warpzone named: ".red(),
-            name.yellow()
-        );
-        return;
+        return Err(WarpError::User(format!(
+            "there is no warpzone called {}",
+            name
+        )));
     }
     // basically overwrites the old value
     warpzones.insert(name.clone(), absolute_path.clone());
@@ -155,38 +173,56 @@ fn update_warpzone(name: String, path: PathBuf, warpzones: &mut Warpzones) {
         "{}",
         format!("updated {} warpzone: {}", name, absolute_path.display()).green()
     );
+    Ok(())
 }
 
-fn delete_warpzone(name: String, warpzones: &mut Warpzones) {
+fn delete_warpzone(name: String, warpzones: &mut Warpzones) -> Result<(), WarpError> {
     // Deletes a warpzone by its name.
     match warpzones.remove(&name) {
         Some(_) => println!(
             "{}",
             format!("successfully deleted {} warpzone", name).green()
         ),
-        None => eprintln!(
-            "{}",
-            format!("user-error: {} not found in warpzones", name).red()
-        ),
+        None => return Err(WarpError::User(format!("warpzone {} doesn't exist", name))),
     }
+    Ok(())
 }
 
-fn save_warpzones(path: &Path, warpzones: &Warpzones) {
+fn save_warpzones(path: &Path, warpzones: &Warpzones) -> Result<(), WarpError> {
     // Writes the warpzones hashmap to a JSON file.
-    let json =
-        serde_json::to_string_pretty(&warpzones).expect("could not serialize warpzones to json");
-    fs::write(path, json)
-        .unwrap_or_else(|_| panic!("could not write json to savefile: {}", path.display()));
+    let json = serde_json::to_string_pretty(&warpzones).map_err(|error| {
+        WarpError::Internal(format!(
+            "could not serialize warpzones to JSON file {}: {}",
+            path.display(),
+            error
+        ))
+    })?;
+    fs::write(path, json).map_err(|_| {
+        WarpError::Internal({ format!("could not write to json file {}", path.display()) })
+    })?;
+    Ok(())
 }
 
-fn load_warpzones(path: &Path) -> Result<Warpzones, JsonLoadError> {
+fn load_warpzones(path: &Path) -> Result<Warpzones, WarpError> {
     // Loads the warpzones hashmap from a JSON file.
-    let contents = fs::read_to_string(path)?;
-    let warpzones = serde_json::from_str(&contents)?;
+    let contents = fs::read_to_string(path).map_err(|error| {
+        WarpError::Internal(format!(
+            "could not read json from file {}: {}",
+            path.display(),
+            error
+        ))
+    })?;
+    let warpzones = serde_json::from_str(&contents).map_err(|error| {
+        WarpError::Internal(format!("could not parse json from json string: {}", error))
+    })?;
+
     Ok(warpzones)
 }
 
-fn list_warpzones(warpzones: &Warpzones, specific_warpzone: Option<String>) -> Result<(), String> {
+fn list_warpzones(
+    warpzones: &Warpzones,
+    specific_warpzone: Option<String>,
+) -> Result<(), WarpError> {
     // Lists the warpzones in (name => path) format.
     // If specific_warpzone is a real name in warpzones, only prints the path.
     // Though that option should only be used for the the warp in init.
@@ -194,7 +230,10 @@ fn list_warpzones(warpzones: &Warpzones, specific_warpzone: Option<String>) -> R
         match warpzones.get(&warpzone_name) {
             Some(path) => println!("{}", path.display()),
             None => {
-                return Err(format!("warpzone {} does not exist", warpzone_name));
+                return Err(WarpError::User(format!(
+                    "warpzone {} does not exist",
+                    warpzone_name
+                )));
             }
         }
         return Ok(());
@@ -205,37 +244,56 @@ fn list_warpzones(warpzones: &Warpzones, specific_warpzone: Option<String>) -> R
     Ok(())
 }
 
-fn init_shell(shell: String) {
+fn init_shell(shell: String) -> Result<(), WarpError> {
     // Matches the shell to a specific init function.
     match shell.as_str() {
-        "powershell" => init_powershell("powershell"),
-        "pwsh" => init_powershell("pwsh"),
-        _ => eprintln!("{}", format!("user-error: {} not supported!", shell).red()),
-    }
+        "ps" => init_powershell("powershell"),
+        "ps7" => init_powershell("pwsh"),
+        _ => Err(WarpError::User(format!(
+            "{} is not supported, use --help menu to check supported shells",
+            shell
+        ))),
+    }?;
+    Ok(())
 }
 
 // TODO: Refactor this function to make it more readable
-fn init_powershell(shell_type: &str) {
+fn init_powershell(shell_type: &str) -> Result<(), WarpError> {
     // Initializes the 'warp' command for powershell and ps7
     let powershell_output = Command::new(shell_type)
         .args(["-NoProfile", "-Command", "$PROFILE"])
         .output()
-        .unwrap();
+        .map_err(|error| WarpError::Internal(format!("failed to execute powershell: {}", error)))?;
+
     let profile = String::from_utf8_lossy(&powershell_output.stdout)
         .trim()
         .to_string();
+
     let mut file = OpenOptions::new()
         .append(true)
         .create(true)
         .open(&profile)
-        .expect("could not open powershell profile for some reason");
+        .map_err(|error| {
+            WarpError::Internal(format!(
+                "failed to open powershell profile {}: {}",
+                profile, error
+            ))
+        })?;
 
-    let mut profile_contents = fs::read_to_string(&profile).unwrap();
+    let mut profile_contents = fs::read_to_string(&profile).map_err(|error| {
+        WarpError::Internal(format!(
+            "failed to read powershell profile {}: {}",
+            profile, error
+        ))
+    })?;
 
-    let exe_path = current_exe().expect("could not find executable path");
+    let exe_path = current_exe().map_err(|error| {
+        WarpError::Internal(format!("failed to determine executable path: {}", error))
+    })?;
 
     let start_marker = "# WARPZONE BLOCK START";
     let end_marker = "# WARPZONE BLOCK END";
+
     let warp_function = format!(
         r#"{}
 function warp ($warpzone) {{
@@ -258,11 +316,18 @@ function warp ($warpzone) {{
     if let (Some(start), Some(end_offset)) = (start_marker_index, end_marker_index) {
         let end = end_offset + end_marker.len();
         profile_contents.replace_range(start..end, &warp_function);
-        fs::write(&profile, &profile_contents).expect("could not write to powershell profile");
-        return;
+
+        fs::write(&profile, &profile_contents).map_err(|error| {
+            WarpError::Internal(format!("failed to update powershell profile: {}", error))
+        })?;
+
+        return Ok(());
     }
 
-    // added a newline at the start cause it looks better with it
-    // not in the string itself cause it would interfere with the replacing
-    writeln!(file, "\n\n{}", warp_function).expect("could not write to powershell profile");
+    // Added newlines at the start for readability.
+    writeln!(file, "\n\n{}", warp_function).map_err(|error| {
+        WarpError::Internal(format!("failed to write powershell profile: {}", error))
+    })?;
+
+    Ok(())
 }

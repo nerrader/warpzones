@@ -186,37 +186,38 @@ fn load_warpzones(path: &Path) -> Result<Warpzones, JsonLoadError> {
     Ok(warpzones)
 }
 
-fn list_warpzones(warpzones: &Warpzones, specific_warpzone: Option<String>) {
+fn list_warpzones(warpzones: &Warpzones, specific_warpzone: Option<String>) -> Result<(), String> {
     // Lists the warpzones in (name => path) format.
     // If specific_warpzone is a real name in warpzones, only prints the path.
     // Though that option should only be used for the the warp in init.
     if let Some(warpzone_name) = specific_warpzone {
         match warpzones.get(&warpzone_name) {
             Some(path) => println!("{}", path.display()),
-            None => eprintln!(
-                "{}",
-                format!("user-error: warpzone {} does not exist", warpzone_name).red()
-            ),
+            None => {
+                return Err(format!("warpzone {} does not exist", warpzone_name));
+            }
         }
-        return;
+        return Ok(());
     }
     for (name, path) in warpzones {
         println!("{} => {}", name, path.display())
     }
+    Ok(())
 }
 
 fn init_shell(shell: String) {
     // Matches the shell to a specific init function.
     match shell.as_str() {
-        "powershell" => init_powershell(),
+        "powershell" => init_powershell("powershell"),
+        "pwsh" => init_powershell("pwsh"),
         _ => eprintln!("{}", format!("user-error: {} not supported!", shell).red()),
     }
 }
 
 // TODO: Refactor this function to make it more readable
-fn init_powershell() {
+fn init_powershell(shell_type: &str) {
     // Initializes the 'warp' command for powershell and ps7
-    let powershell_output = Command::new("powershell")
+    let powershell_output = Command::new(shell_type)
         .args(["-NoProfile", "-Command", "$PROFILE"])
         .output()
         .unwrap();
@@ -236,16 +237,16 @@ fn init_powershell() {
     let start_marker = "# WARPZONE BLOCK START";
     let end_marker = "# WARPZONE BLOCK END";
     let warp_function = format!(
-        r##"{}
+        r#"{}
 function warp ($warpzone) {{
 
     $path = & "{}" list --warpzone $warpzone
 
-    if ($LASTEXITCODE -eq 0 -and $path) {{
+    if ($LASTEXITCODE -eq 0 -and $path -is [string]) {{
         Set-Location $path.Trim()
     }}
 }}
-{}"##,
+{}"#,
         start_marker,
         exe_path.display(),
         end_marker

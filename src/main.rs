@@ -49,21 +49,21 @@ enum Commands {
 
 #[derive(Debug, Error)]
 enum WarpError {
-    #[error("user error: {0}")]
+    #[error("user error => {0}")]
     User(String),
 
-    #[error("internal error: {0}")]
+    #[error("internal error => {0}")]
     Internal(String),
 }
 
 fn main() {
     if let Err(error) = run_program() {
         match error {
-            WarpError::User(message) => {
-                eprintln!("{}", format!("user error: {}", message).red());
+            WarpError::User(_) => {
+                eprintln!("{}", error.to_string().yellow());
             }
-            WarpError::Internal(message) => {
-                eprintln!("{}", format!("internal error: {}", message).red());
+            WarpError::Internal(_) => {
+                eprintln!("{}", error.to_string().red());
             }
         }
     }

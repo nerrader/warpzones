@@ -30,17 +30,16 @@ enum Commands {
     Add { name: String, path: PathBuf },
     /// Removes a warpzone with the name.
     Delete { name: String },
-    /// Updates a warpzone's path with the name.
+    /// Updates a warpzone's path with an existing warpzone.
     Update { name: String, path: PathBuf },
-    /// Lists all warpzones with their paths.
+    /// Lists all warpzones and their paths.
     List {
         #[arg(short, long, help = "Gets the path of a specific warpzone")]
         warpzone: Option<String>,
     },
     /// Clears all warpzones.
     Clear,
-    /// Initializes your shell configuration to accept warp as a command.
-    /// This is required to actually warp.
+    /// Configures your shell to be able to execute the 'warp' command.
     Init {
         #[arg(help = "Shell to configure. Supported: ps, ps7")]
         shell: String,
@@ -99,7 +98,6 @@ fn run_program() -> Result<(), WarpError> {
 }
 
 fn add_warpzone(name: String, path: PathBuf, warpzones: &mut Warpzones) -> Result<(), WarpError> {
-    // Adds a warpzone by its name and path to the mutable warpzones hashmap.
     let absolute_path = path::absolute(&path).map_err(|error| {
         WarpError::Internal(format!(
             "could not get absolute path of {}: {}",
@@ -143,7 +141,6 @@ fn update_warpzone(
     path: PathBuf,
     warpzones: &mut Warpzones,
 ) -> Result<(), WarpError> {
-    // Updates a warpzone path by its name
     let absolute_path = path::absolute(&path).map_err(|error| {
         WarpError::Internal(format!(
             "could not get absolute path of {}: {}",
@@ -168,7 +165,6 @@ fn update_warpzone(
 }
 
 fn delete_warpzone(name: String, warpzones: &mut Warpzones) -> Result<(), WarpError> {
-    // Deletes a warpzone by its name.
     match warpzones.remove(&name) {
         Some(_) => println!(
             "{}",
@@ -180,7 +176,6 @@ fn delete_warpzone(name: String, warpzones: &mut Warpzones) -> Result<(), WarpEr
 }
 
 fn save_warpzones(path: &Path, warpzones: &Warpzones) -> Result<(), WarpError> {
-    // Writes the warpzones hashmap to a JSON file.
     let json = serde_json::to_string_pretty(&warpzones).map_err(|error| {
         WarpError::Internal(format!(
             "could not serialize warpzones to JSON file {}: {}",
@@ -195,7 +190,6 @@ fn save_warpzones(path: &Path, warpzones: &Warpzones) -> Result<(), WarpError> {
 }
 
 fn load_warpzones(path: &Path) -> Result<Warpzones, WarpError> {
-    // Loads the warpzones hashmap from a JSON file.
     let contents = fs::read_to_string(path).map_err(|error| {
         WarpError::Internal(format!(
             "could not read json from file {}: {}",
@@ -210,13 +204,13 @@ fn load_warpzones(path: &Path) -> Result<Warpzones, WarpError> {
     Ok(warpzones)
 }
 
+/// Lists the warpzones in (name => path) format.
+/// # Arguments
+/// - specific_warpzone: Prints the path of the specific warpzone.
 fn list_warpzones(
     warpzones: &Warpzones,
     specific_warpzone: Option<String>,
 ) -> Result<(), WarpError> {
-    // Lists the warpzones in (name => path) format.
-    // If specific_warpzone is a real name in warpzones, only prints the path.
-    // Though that option should only be used for the the warp in init.
     if let Some(warpzone_name) = specific_warpzone {
         match warpzones.get(&warpzone_name) {
             Some(path) => println!("{}", path.display()),
@@ -235,8 +229,8 @@ fn list_warpzones(
     Ok(())
 }
 
+/// Matches the shell to a specific init function.
 fn init_shell(shell: String) -> Result<(), WarpError> {
-    // Matches the shell to a specific init function.
     match shell.as_str() {
         "ps" => powershell::init_profile("powershell"),
         "ps7" => powershell::init_profile("pwsh"),

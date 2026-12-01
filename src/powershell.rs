@@ -3,7 +3,10 @@ use std::{env::current_exe, fs, io::ErrorKind, path::PathBuf, process::Command};
 
 const START_MARKER: &str = "# WARPZONE BLOCK START";
 const END_MARKER: &str = "# WARPZONE BLOCK END";
-/// Shell type only accepts 'powershell' for PS5.1 and 'pwsh' for PS7+
+
+/// Initializes the powershell profile to be able to execute 'warp command'
+/// # Arguments
+/// - shell_type: Only accepts 'powershell' for PS5.1 and 'pwsh' for PS7+
 pub fn init_profile(shell_type: &str) -> Result<(), WarpError> {
     let profile = get_profile_path(shell_type)?;
 

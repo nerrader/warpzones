@@ -1,16 +1,16 @@
 use std::{
     collections::HashMap,
-    env::current_exe,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{self, Path, PathBuf},
-    process::Command,
 };
 
 use clap::{Parser, Subcommand};
 use colored::Colorize;
 use directories::ProjectDirs;
-use thiserror::Error;
+
+mod error;
+mod powershell;
+use error::WarpError;
 
 /// A CLI tool to create "warpzones" around your command line filesystem.
 #[derive(Parser)]
@@ -45,15 +45,6 @@ enum Commands {
         #[arg(help = "Shell to configure. Supported: ps, ps7")]
         shell: String,
     },
-}
-
-#[derive(Debug, Error)]
-enum WarpError {
-    #[error("user error => {0}")]
-    User(String),
-
-    #[error("internal error => {0}")]
-    Internal(String),
 }
 
 fn main() {
@@ -247,87 +238,12 @@ fn list_warpzones(
 fn init_shell(shell: String) -> Result<(), WarpError> {
     // Matches the shell to a specific init function.
     match shell.as_str() {
-        "ps" => init_powershell("powershell"),
-        "ps7" => init_powershell("pwsh"),
+        "ps" => powershell::init_profile("powershell"),
+        "ps7" => powershell::init_profile("pwsh"),
         _ => Err(WarpError::User(format!(
             "{} is not supported, use --help menu to check supported shells",
             shell
         ))),
     }?;
-    Ok(())
-}
-
-// TODO: Refactor this function to make it more readable
-fn init_powershell(shell_type: &str) -> Result<(), WarpError> {
-    // Initializes the 'warp' command for powershell and ps7
-    let powershell_output = Command::new(shell_type)
-        .args(["-NoProfile", "-Command", "$PROFILE"])
-        .output()
-        .map_err(|error| WarpError::Internal(format!("failed to execute powershell: {}", error)))?;
-
-    let profile = String::from_utf8_lossy(&powershell_output.stdout)
-        .trim()
-        .to_string();
-
-    let mut file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&profile)
-        .map_err(|error| {
-            WarpError::Internal(format!(
-                "failed to open powershell profile {}: {}",
-                profile, error
-            ))
-        })?;
-
-    let mut profile_contents = fs::read_to_string(&profile).map_err(|error| {
-        WarpError::Internal(format!(
-            "failed to read powershell profile {}: {}",
-            profile, error
-        ))
-    })?;
-
-    let exe_path = current_exe().map_err(|error| {
-        WarpError::Internal(format!("failed to determine executable path: {}", error))
-    })?;
-
-    let start_marker = "# WARPZONE BLOCK START";
-    let end_marker = "# WARPZONE BLOCK END";
-
-    let warp_function = format!(
-        r#"{}
-function warp ($warpzone) {{
-
-    $path = & "{}" list --warpzone $warpzone
-
-    if ($LASTEXITCODE -eq 0 -and $path -is [string]) {{
-        Set-Location $path.Trim()
-    }}
-}}
-{}"#,
-        start_marker,
-        exe_path.display(),
-        end_marker
-    );
-
-    let start_marker_index = profile_contents.find(start_marker);
-    let end_marker_index = profile_contents.find(end_marker);
-
-    if let (Some(start), Some(end_offset)) = (start_marker_index, end_marker_index) {
-        let end = end_offset + end_marker.len();
-        profile_contents.replace_range(start..end, &warp_function);
-
-        fs::write(&profile, &profile_contents).map_err(|error| {
-            WarpError::Internal(format!("failed to update powershell profile: {}", error))
-        })?;
-
-        return Ok(());
-    }
-
-    // Added newlines at the start for readability.
-    writeln!(file, "\n\n{}", warp_function).map_err(|error| {
-        WarpError::Internal(format!("failed to write powershell profile: {}", error))
-    })?;
-
     Ok(())
 }
